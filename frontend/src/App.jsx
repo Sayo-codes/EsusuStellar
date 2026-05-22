@@ -42,6 +42,34 @@ const STATUS_CLASS = { 0: 'status-open', 1: 'status-active', 2: 'status-complete
 const fmt = (wei) => parseFloat(ethers.formatEther(wei)).toFixed(4)
 const shortAddr = (a) => a ? `${a.slice(0,6)}…${a.slice(-4)}` : '—'
 const cycleDays = (sec) => Math.round(Number(sec) / 86400)
+const roundDeadline = (roundStart, cycleDuration) => Number(roundStart || 0n) + Number(cycleDuration || 0n)
+
+function formatCountdown(seconds) {
+  if (seconds <= 0) return 'Round ended - awaiting finalization'
+
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const secs = seconds % 60
+
+  return `${days}d ${hours}h ${minutes}m ${secs}s`
+}
+
+function useRoundCountdown(deadlineSeconds) {
+  const getRemaining = useCallback(
+    () => Math.max(0, Number(deadlineSeconds || 0) - Math.floor(Date.now() / 1000)),
+    [deadlineSeconds]
+  )
+  const [remaining, setRemaining] = useState(getRemaining)
+
+  useEffect(() => {
+    setRemaining(getRemaining())
+    const timer = setInterval(() => setRemaining(getRemaining()), 1000)
+    return () => clearInterval(timer)
+  }, [getRemaining])
+
+  return formatCountdown(remaining)
+}
 
 // ─── Toast Component ──────────────────────────────────────────────────────────
 function ToastContainer({ toasts }) {
@@ -129,6 +157,7 @@ function PoolCard({ pool, onClick }) {
   const fillPct = pool.maxMembers > 0
     ? Math.round((pool.currentMembers / pool.maxMembers) * 100)
     : 0
+  const countdown = useRoundCountdown(pool.status === 1 ? roundDeadline(pool.roundStart, pool.cycleDuration) : 0)
 
   return (
     <div className="pool-card" onClick={onClick}>
@@ -165,10 +194,16 @@ function PoolCard({ pool, onClick }) {
           </span>
         </div>
         {pool.status === 1 && (
+          <>
           <div className="pool-meta-row">
             <span className="pool-meta-label">🔄 Current Round</span>
             <span className="pool-meta-value">{pool.currentRound} / {pool.maxMembers}</span>
           </div>
+          <div className="pool-meta-row">
+            <span className="pool-meta-label">Time Left</span>
+            <span className="pool-meta-value">{countdown}</span>
+          </div>
+          </>
         )}
       </div>
 
@@ -243,6 +278,10 @@ function PoolDetail({ poolAddress, account, signer, onBack, addToast }) {
       addToast(err.reason || 'Transaction failed', 'error')
     } finally { setLoading(false) }
   }
+
+  const detailCountdown = useRoundCountdown(
+    info && info.status === 1 && roundInfo ? roundDeadline(roundInfo.rndStart, info.cycleDuration) : 0
+  )
 
   if (!info) return (
     <div className="page pool-detail">
@@ -328,7 +367,7 @@ function PoolDetail({ poolAddress, account, signer, onBack, addToast }) {
                 {[
                   ['🔄 Round', `${String(roundInfo.round)} of ${String(info.maxMembers)}`],
                   ['✅ Contributions', `${String(roundInfo.contribs)} / ${String(info.maxMembers)}`],
-                  ['⏱ Time Left', Number(roundInfo.timeLeft) > 0 ? `${Math.ceil(Number(roundInfo.timeLeft) / 3600)}h` : 'Ended'],
+                  ['Time Left', detailCountdown],
                 ].map(([label, value]) => (
                   <div className="pool-meta-row" key={label}>
                     <span className="pool-meta-label">{label}</span>
@@ -416,7 +455,12 @@ export default function App() {
         addrs.map(async (addr) => {
           const pool = new ethers.Contract(addr, POOL_ABI, provider)
           const [name, contribAmt, cycleDur, maxM, curM, status, curRnd, bal] = await pool.getPoolInfo()
-          return { address: addr, name, contributionAmount: contribAmt, cycleDuration: cycleDur, maxMembers: maxM, currentMembers: curM, status: Number(status), currentRound: curRnd, balance: bal }
+          let roundStart = 0n
+          if (Number(status) === 1) {
+            const [, , rndStart] = await pool.getRoundInfo()
+            roundStart = rndStart
+          }
+          return { address: addr, name, contributionAmount: contribAmt, cycleDuration: cycleDur, maxMembers: maxM, currentMembers: curM, status: Number(status), currentRound: curRnd, roundStart, balance: bal }
         })
       )
       setPoolsData(data)
